@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import logging
 import os
 import re
 import socket
@@ -36,6 +37,37 @@ OP_HANDSHAKE = 0
 OP_FRAME = 1
 OP_CLOSE = 2
 ACTIVITY_WATCHING = 3
+SUCCESS = logging.INFO + 5
+logging.addLevelName(SUCCESS, "SUCCESS")
+LOGGER = logging.getLogger("ac_rpc")
+
+
+def log_success(self: logging.Logger, message: str, *args: object, **kwargs: object) -> None:
+    if self.isEnabledFor(SUCCESS):
+        self._log(SUCCESS, message, args, **kwargs)
+
+
+logging.Logger.success = log_success  # type: ignore[attr-defined]
+
+
+class ColorFormatter(logging.Formatter):
+    COLORS = {
+        logging.DEBUG: "\033[36m",
+        logging.INFO: "\033[34m",
+        SUCCESS: "\033[32m",
+        logging.WARNING: "\033[33m",
+        logging.ERROR: "\033[31m",
+        logging.CRITICAL: "\033[1;31m",
+    }
+    RESET = "\033[0m"
+
+    def format(self, record: logging.LogRecord) -> str:
+        message = super().format(record)
+        color = self.COLORS.get(record.levelno)
+        if not color:
+            return message
+        return f"{color}{message}{self.RESET}"
+
 
 KNOWN_APPS = {
     "Compressor": {
@@ -62,6 +94,29 @@ LOG_TMS_RE = re.compile(r'\btms="(?P<tms>\d+(?:\.\d+)?)"')
 LOG_MSG_RE = re.compile(r'\bmsg="(?P<msg>.*?)"')
 LOG_TARGET_RE = re.compile(r"job target: (?P<target>\S+)")
 LOG_DONE_RE = re.compile(r"Time for .*? transcode (?P<seconds>\d+(?:\.\d+)?) seconds\.Done _processRequest")
+
+
+def configure_logging(verbose: bool, log_file: Path | None) -> None:
+    level = logging.DEBUG if verbose else logging.INFO
+    formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+    console_formatter = ColorFormatter("%(asctime)s %(levelname)s %(message)s")
+
+    LOGGER.handlers.clear()
+    LOGGER.setLevel(level)
+    LOGGER.propagate = False
+
+    console_handler = logging.StreamHandler()
+    console_handler.setLevel(level)
+    console_handler.setFormatter(console_formatter)
+    LOGGER.addHandler(console_handler)
+
+    if log_file is not None:
+        file_handler = logging.FileHandler(log_file, encoding="utf-8")
+        file_handler.setLevel(level)
+        file_handler.setFormatter(formatter)
+        LOGGER.addHandler(file_handler)
+
+
 
 
 @dataclass(frozen=True)
@@ -106,15 +161,18 @@ class DiscordRichPresence:
         last_error: Exception | None = None
         for path in discord_ipc_paths():
             try:
+                LOGGER.debug("Trying Discord IPC socket: %s", path)
                 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 sock.settimeout(5)
                 sock.connect(str(path))
                 self.sock = sock
                 self._send(OP_HANDSHAKE, {"v": 1, "client_id": self.client_id})
                 self._read()
+                LOGGER.success("Connected to Discord IPC")
                 return
             except OSError as exc:
                 last_error = exc
+                LOGGER.debug("Discord IPC socket unavailable: %s", exc)
                 self.close()
 
         raise DiscordIpcError(
@@ -131,11 +189,13 @@ class DiscordRichPresence:
             },
         )
         self._read()
+        LOGGER.debug("Discord activity update accepted")
 
     def close(self) -> None:
         if self.sock is not None:
             try:
                 self.sock.close()
+                LOGGER.debug("Closed Discord IPC connection")
             finally:
                 self.sock = None
 
@@ -214,10 +274,12 @@ end tell
             timeout=5,
         )
     except subprocess.TimeoutExpired:
+        LOGGER.warning("Timed out while reading the frontmost app")
         raise RuntimeError("Timed out while reading the frontmost app.")
 
     if completed.returncode != 0:
         message = completed.stderr.strip() or "AppleScript failed."
+        LOGGER.warning("Unable to read frontmost app: %s", message)
         raise RuntimeError(message)
 
     lines = completed.stdout.splitlines()
@@ -334,9 +396,11 @@ end run
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
+        LOGGER.debug("Accessibility scrape timed out for %s", app_name)
         return []
 
     if completed.returncode != 0:
+        LOGGER.debug("Accessibility scrape failed for %s: %s", app_name, completed.stderr.strip())
         return []
 
     seen: set[str] = set()
@@ -365,6 +429,8 @@ def compressor_log_activity() -> CompressorLogActivity | None:
     newest: CompressorLogActivity | None = None
     for path in COMPRESSOR_LOG_FILES:
         activity = compressor_log_activity_from_text(read_recent_text(path))
+        if activity is not None:
+            LOGGER.debug("Active Compressor log entry in %s: %s", path.name, activity.target)
         if activity and (newest is None or activity.started_at > newest.started_at):
             newest = activity
     return newest
@@ -471,6 +537,7 @@ def detect_activity(
     if app_name not in KNOWN_APPS:
         running = running_known_apps()
         if not running:
+            LOGGER.debug("Compressor is not running")
             return None
         app_name = running[0]
         window_title = clean_window_title(app_window_title(app_name) or "Running in background")
@@ -483,7 +550,7 @@ def detect_activity(
 
     project = project_from_title(app_name, window_title)
     metadata = extract_activity_metadata(app_name, window_title, scrape_ui, deep_ui_scrape)
-    return EditingActivity(
+    activity = EditingActivity(
         app_name=app_name,
         window_title=window_title,
         started_at=metadata.get("started_at") or started_at,
@@ -491,6 +558,8 @@ def detect_activity(
         elapsed_seconds=metadata.get("elapsed_seconds"),
         status=metadata.get("status", "Pondering"),
     )
+    LOGGER.debug("Detected Compressor activity: status=%s project=%s", activity.status, activity.project or "none")
+    return activity
 
 
 def clean_window_title(title: str) -> str:
@@ -653,7 +722,43 @@ def make_discord_activity(
 
 
 def render_state(activity: EditingActivity) -> str:
-    return f"Started {format_datetime(activity.started_at)}"[:128]
+    parts = [f"Started {format_datetime(activity.started_at)}"]
+    battery = battery_status()
+    if battery:
+        parts.append(battery)
+    return " - ".join(parts)[:128]
+
+
+def battery_status() -> str:
+    try:
+        completed = subprocess.run(
+            ["pmset", "-g", "batt"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except subprocess.TimeoutExpired:
+        LOGGER.debug("Timed out while reading battery status")
+        return ""
+
+    if completed.returncode != 0:
+        LOGGER.debug("Unable to read battery status: %s", completed.stderr.strip())
+        return ""
+
+    text = " ".join(completed.stdout.split())
+    percent_match = re.search(r"(\d+)%", text)
+    if not percent_match:
+        return ""
+
+    percent = percent_match.group(1)
+    lowered = text.lower()
+    is_charging = (
+        re.search(r"\bcharging\b", lowered) and "not charging" not in lowered
+    ) or re.search(r"\bcharged\b", lowered) or "finishing charge" in lowered
+
+    suffix = "Charged" if is_charging else "Remaining"
+    return f"{percent}% {suffix}"
 
 
 def activity_timestamps(
@@ -720,6 +825,16 @@ def parse_args() -> argparse.Namespace:
         help="Seconds between activity checks. Default: 5.",
     )
     parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Enable debug logging.",
+    )
+    parser.add_argument(
+        "--log-file",
+        type=Path,
+        help="Optional file to receive the same log output.",
+    )
+    parser.add_argument(
         "--idle",
         action="store_true",
         help="Show an idle Compressor status when Compressor is not running.",
@@ -757,11 +872,9 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    configure_logging(args.verbose, args.log_file)
     if not args.client_id:
-        print(
-            "Missing Discord client ID. Run with DISCORD_CLIENT_ID=your_application_id python3 main.py",
-            file=sys.stderr,
-        )
+        LOGGER.error("Missing Discord client ID. Set DISCORD_CLIENT_ID or pass --client-id.")
         return 2
 
     discord = DiscordRichPresence(args.client_id)
@@ -771,7 +884,7 @@ def main() -> int:
 
     try:
         discord.connect()
-        print("Connected to Discord. Press Ctrl-C to stop.")
+        LOGGER.success("Watching Compressor renders. Press Ctrl-C to stop.")
 
         while True:
             try:
@@ -803,17 +916,17 @@ def main() -> int:
                     print_status(current, payload)
 
             except (DiscordIpcError, OSError, BrokenPipeError) as exc:
-                print(f"Discord connection lost: {exc}. Reconnecting...", file=sys.stderr)
+                LOGGER.warning("Discord connection lost: %s. Reconnecting...", exc)
                 time.sleep(2)
                 discord.connect()
                 last_sent_signature = None
             except RuntimeError as exc:
-                print(f"Could not read the frontmost app: {exc}", file=sys.stderr)
+                LOGGER.warning("Could not read the frontmost app: %s", exc)
 
             time.sleep(max(args.poll, 1.0))
 
     except KeyboardInterrupt:
-        print("\nStopping.")
+        LOGGER.info("Stopping")
         try:
             discord.set_activity(None)
         except DiscordIpcError:
@@ -825,12 +938,15 @@ def main() -> int:
 
 def print_status(current: EditingActivity | None, payload: dict[str, Any] | None) -> None:
     if current is not None:
-        print(f"Discord RPC: {current.app_name} - {current.window_title}")
+        LOGGER.success(
+            "Discord RPC updated: details=%s state=%s",
+            payload.get("details") if payload else "",
+            payload.get("state") if payload else "",
+        )
     elif payload is not None:
-        print(f"Discord RPC: idle - {payload['state']}")
+        LOGGER.success("Discord RPC idle: %s", payload["state"])
     else:
-        print("Discord RPC: cleared")
-
+        LOGGER.success("Discord RPC cleared")
 
 def payload_signature(payload: dict[str, Any]) -> str:
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
