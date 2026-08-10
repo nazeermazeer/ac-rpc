@@ -556,7 +556,7 @@ def detect_activity(
         started_at=metadata.get("started_at") or started_at,
         project=metadata.get("project") or project,
         elapsed_seconds=metadata.get("elapsed_seconds"),
-        status=metadata.get("status", "Pondering"),
+        status=metadata.get("status", "Snoozin'"),
     )
     LOGGER.debug("Detected Compressor activity: status=%s project=%s", activity.status, activity.project or "none")
     return activity
@@ -690,9 +690,9 @@ def make_discord_activity(
     details = app["details"]
     state = activity.window_title
 
-    action = activity.status or "Pondering"
-    if action == "Pondering":
-        details = "Pondering"
+    action = activity.status or "Snoozin\'"
+    if action == "Snoozin\'":
+        details = "Snoozin\'"
         state = "Not Currently Rendering"
     elif activity.project:
         details = f"{action} {activity.project}"[:128]
@@ -766,7 +766,7 @@ def activity_timestamps(
     timestamp_mode: str,
     now: int,
 ) -> dict[str, int]:
-    if timestamp_mode == "off" or activity.status == "Pondering":
+    if timestamp_mode == "off" or activity.status == "Snoozin\'":
         return {}
 
     if timestamp_mode == "auto":
@@ -801,7 +801,7 @@ def idle_activity(started_at: int, timestamp_mode: str) -> dict[str, Any]:
     state = ", ".join(running) if running else "Not Currently Rendering"
     payload: dict[str, Any] = {
         "type": ACTIVITY_WATCHING,
-        "details": "Pondering",
+        "details": "Snoozin\'",
         "state": state,
     }
     if timestamp_mode != "off":
