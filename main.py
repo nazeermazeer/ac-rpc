@@ -798,10 +798,10 @@ def format_clock(timestamp: int) -> str:
 
 def idle_activity(started_at: int, timestamp_mode: str) -> dict[str, Any]:
     running = running_known_apps()
-    state = ", ".join(running) if running else "Waiting for Compressor"
+    state = ", ".join(running) if running else "Not Currently Rendering"
     payload: dict[str, Any] = {
         "type": ACTIVITY_WATCHING,
-        "details": DEFAULT_IDLE_DETAILS,
+        "details": "Pondering",
         "state": state,
     }
     if timestamp_mode != "off":
@@ -837,7 +837,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--idle",
         action="store_true",
-        help="Show an idle Compressor status when Compressor is not running.",
+        help="Legacy option; idle Compressor status is now always shown while the script is running.",
     )
     parser.add_argument(
         "--large-image",
@@ -901,13 +901,9 @@ def main() -> int:
                     )
                     signature = payload_signature(payload)
                     last_activity = current
-                elif args.idle:
+                else:
                     payload = idle_activity(idle_started_at, args.timestamp_mode)
                     signature = payload_signature(payload)
-                    last_activity = None
-                else:
-                    payload = None
-                    signature = "clear"
                     last_activity = None
 
                 if signature != last_sent_signature:
