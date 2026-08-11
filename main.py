@@ -103,6 +103,7 @@ LOG_TMS_RE = re.compile(r'\btms="(?P<tms>\d+(?:\.\d+)?)"')
 LOG_MSG_RE = re.compile(r'\bmsg="(?P<msg>.*?)"')
 LOG_TARGET_RE = re.compile(r"job target: (?P<target>\S+)")
 LOG_DONE_RE = re.compile(r"Time for .*? transcode (?P<seconds>\d+(?:\.\d+)?) seconds\.Done _processRequest")
+PERCENT_RE = re.compile(r"\b(?P<percent>100(?:\.0+)?|\d{1,2}(?:\.\d+)?)\s*(?:%|percent\b)", re.IGNORECASE)
 
 
 def configure_logging(verbose: bool, log_file: Path | None) -> None:
@@ -135,14 +136,16 @@ class EditingActivity:
     started_at: int
     project: str = ""
     elapsed_seconds: int | None = None
+    progress_percent: int | None = None
     status: str = "Rendering"
 
     @property
-    def signature(self) -> tuple[str, str, int | None, str]:
+    def signature(self) -> tuple[str, str, int | None, int | None, str]:
         return (
             self.app_name,
             self.window_title,
             self.elapsed_seconds,
+            self.progress_percent,
             self.status,
         )
 
@@ -156,6 +159,7 @@ class CompressorLogActivity:
     target: str
     started_at: int
     elapsed_seconds: int
+    progress_percent: int | None = None
     status: str = "Rendering"
 
 
@@ -449,6 +453,7 @@ def compressor_log_activity_from_text(text: str) -> CompressorLogActivity | None
     active_start_tms: float | None = None
     active_target = ""
     active_status = do_variation()
+    active_progress_percent: int | None = None
 
     for line in text.splitlines():
         tms = log_timestamp(line)
@@ -463,22 +468,29 @@ def compressor_log_activity_from_text(text: str) -> CompressorLogActivity | None
             active_start_tms = tms
             active_target = target_name_from_log_message(message)
             active_status = do_variation()
+            active_progress_percent = None
             continue
 
         if active_start_tms is None or tms < active_start_tms:
             continue
+
+        progress_percent = parse_progress_percent(message)
+        if progress_percent is not None:
+            active_progress_percent = progress_percent
 
         done_match = LOG_DONE_RE.search(message)
         if done_match:
             active_start_tms = None
             active_target = ""
             active_status = do_variation()
+            active_progress_percent = None
             continue
 
         if "Cancelling." in message or "Processing service request end." in message:
             active_start_tms = None
             active_target = ""
             active_status = "Crucifying"
+            active_progress_percent = None
 
     if active_start_tms is None:
         return None
@@ -489,6 +501,7 @@ def compressor_log_activity_from_text(text: str) -> CompressorLogActivity | None
         target=active_target,
         started_at=started_at,
         elapsed_seconds=elapsed_seconds,
+        progress_percent=active_progress_percent,
         status=active_status,
     )
 
@@ -565,6 +578,7 @@ def detect_activity(
         started_at=metadata.get("started_at") or started_at,
         project=metadata.get("project") or project,
         elapsed_seconds=metadata.get("elapsed_seconds"),
+        progress_percent=metadata.get("progress_percent"),
         status=metadata.get("status", "Snoozin'"),
     )
     LOGGER.debug("Detected Compressor activity: status=%s project=%s", activity.status, activity.project or "none")
@@ -609,6 +623,8 @@ def extract_activity_metadata(
             metadata["elapsed_seconds"] = log_activity.elapsed_seconds
             metadata["started_at"] = log_activity.started_at
             metadata["status"] = log_activity.status
+            if log_activity.progress_percent is not None:
+                metadata["progress_percent"] = log_activity.progress_percent
 
     if not scrape_ui:
         return metadata
@@ -622,6 +638,10 @@ def extract_activity_metadata(
         metadata["project"] = project
 
     if app_name == "Compressor":
+        progress_percent = best_progress_percent(texts)
+        if progress_percent is not None:
+            metadata["progress_percent"] = progress_percent
+
         elapsed = best_labeled_duration(texts, ("elapsed", "time elapsed"))
         if elapsed is not None and log_activity is None:
             metadata["elapsed_seconds"] = elapsed
@@ -659,6 +679,32 @@ def timecode_to_seconds(timecode: str) -> int | None:
         return minutes * 60 + seconds
     hours, minutes, seconds = numbers[:3]
     return hours * 3600 + minutes * 60 + seconds
+
+
+def best_progress_percent(texts: list[str]) -> int | None:
+    preferred_words = ("progress", "complete", "completed", "render", "transcod", "process", "encode")
+    fallback: int | None = None
+    for text in texts:
+        percent = parse_progress_percent(text)
+        if percent is None:
+            continue
+        lowered = text.lower()
+        if any(word in lowered for word in preferred_words):
+            return percent
+        if fallback is None:
+            fallback = percent
+    return fallback
+
+
+def parse_progress_percent(text: str) -> int | None:
+    match = PERCENT_RE.search(text)
+    if not match:
+        return None
+    try:
+        percent = int(float(match.group("percent")) + 0.5)
+    except ValueError:
+        return None
+    return min(max(percent, 0), 100)
 
 
 def best_labeled_duration(texts: list[str], labels: tuple[str, ...]) -> int | None:
@@ -704,7 +750,7 @@ def make_discord_activity(
         details = "Snoozin\'"
         state = "Not Currently Rendering"
     elif activity.project:
-        details = f"{action} {activity.project}"[:128]
+        details = f"{action} {project_with_progress(activity)}"[:128]
         state = render_state(activity)
     else:
         details = f"{action} in Compressor"[:128]
@@ -728,6 +774,12 @@ def make_discord_activity(
         payload["assets"] = assets
 
     return payload
+
+
+def project_with_progress(activity: EditingActivity) -> str:
+    if activity.progress_percent is None:
+        return activity.project
+    return f"{activity.project} ({activity.progress_percent}%)"
 
 
 def render_state(activity: EditingActivity) -> str:
