@@ -20,6 +20,7 @@ import html
 import json
 import logging
 import os
+import random
 import re
 import socket
 import struct
@@ -49,6 +50,14 @@ def log_success(self: logging.Logger, message: str, *args: object, **kwargs: obj
 
 logging.Logger.success = log_success  # type: ignore[attr-defined]
 
+VERBS = ["Rendering", "Processing", "Encoding", "Transcoding", "Generating", "Digitizing", 
+         "Producing", "Building", "Making", "Designing", "Concieving", "Force-pushing",
+         "Erecting", "Publishing", "Crafting", "Birthing", "Yoinking", "Crucifying", 
+         "Flipping Off", "Whipping", "Beating", "Slapping", "Punching", "Fighting",
+         "Kicking", "Nitpicking", "Shooting", "Constructing", "Assembling", 
+         "Manufacturing", "Fabricating", "Inagurating", "Imagining", "Cooking Up",
+         "Concocting", "Initiating", "Devising", "Demolishing", "Tearing Down", 
+         "Pushing", "Dismembering", "Flattening", "Blowing Up", "Brewing", "Cracking"]
 
 class ColorFormatter(logging.Formatter):
     COLORS = {
@@ -439,7 +448,7 @@ def compressor_log_activity() -> CompressorLogActivity | None:
 def compressor_log_activity_from_text(text: str) -> CompressorLogActivity | None:
     active_start_tms: float | None = None
     active_target = ""
-    active_status = "Rendering"
+    active_status = do_variation()
 
     for line in text.splitlines():
         tms = log_timestamp(line)
@@ -453,7 +462,7 @@ def compressor_log_activity_from_text(text: str) -> CompressorLogActivity | None
         if "starting _processRequest for job target:" in message:
             active_start_tms = tms
             active_target = target_name_from_log_message(message)
-            active_status = "Rendering"
+            active_status = do_variation()
             continue
 
         if active_start_tms is None or tms < active_start_tms:
@@ -463,13 +472,13 @@ def compressor_log_activity_from_text(text: str) -> CompressorLogActivity | None
         if done_match:
             active_start_tms = None
             active_target = ""
-            active_status = "Rendering"
+            active_status = do_variation()
             continue
 
         if "Cancelling." in message or "Processing service request end." in message:
             active_start_tms = None
             active_target = ""
-            active_status = "Rendering"
+            active_status = "Crucifying"
 
     if active_start_tms is None:
         return None
@@ -808,6 +817,8 @@ def idle_activity(started_at: int, timestamp_mode: str) -> dict[str, Any]:
         payload["timestamps"] = {"start": started_at}
     return payload
 
+def do_variation() -> str:
+    return random.choice(VERBS)
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
