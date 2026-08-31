@@ -57,7 +57,8 @@ VERBS = ["Rendering", "Processing", "Encoding", "Transcoding", "Generating", "Di
          "Kicking", "Nitpicking", "Shooting", "Constructing", "Assembling", 
          "Manufacturing", "Fabricating", "Inagurating", "Imagining", "Cooking Up",
          "Concocting", "Initiating", "Devising", "Demolishing", "Tearing Down", 
-         "Pushing", "Dismembering", "Flattening", "Blowing Up", "Brewing", "Cracking"]
+         "Pushing", "Dismembering", "Flattening", "Blowing Up", "Brewing", "Cracking", 
+         "Shitting Out", "Pooping", "Castrating", "Creaming", "Jerking"]
 
 class ColorFormatter(logging.Formatter):
     COLORS = {
